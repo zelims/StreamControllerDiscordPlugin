@@ -20,11 +20,12 @@ OP_PONG = 4
 
 
 class AsyncDiscord:
-    def __init__(self, client_id: str, client_secret: str, access_token: str = ""):
+    def __init__(self, client_id: str, client_secret: str, extra_scopes: list[str], access_token: str = ""):
         self.rpc = UnixPipe()
         self.client_id = client_id
         self.client_secret = client_secret
         self.access_token = access_token
+        self.extra_scopes = extra_scopes
         self.polling = False
         self._session = requests.Session()  # Reuse HTTP connections
 
@@ -95,7 +96,13 @@ class AsyncDiscord:
             callback(val[0], val[1])
 
     def authorize(self):
-        payload = {"client_id": self.client_id, "scopes": ["rpc", "identify"]}
+        scopes = ["rpc", "identify"]
+        if self.extra_scopes and len(self.extra_scopes) > 0:
+            for scope in self.extra_scopes:
+                if scope not in scopes:
+                    scopes.append(scope)
+        log.debug(f"Requesting scopes: {scopes}")
+        payload = {"client_id": self.client_id, "scopes": scopes}
         self._send_rpc_command(AUTHORIZE, payload)
 
     def authenticate(self, access_token: str = None):

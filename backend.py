@@ -89,7 +89,7 @@ class Backend(BackendBase):
             return
         try:
             self._is_reconnecting = True
-            self.discord_client = AsyncDiscord(self.client_id, self.client_secret)
+            self.discord_client = AsyncDiscord(self.client_id, self.client_secret, self.extra_scopes)
             self.discord_client.connect(self.discord_callback)
             if not self.access_token:
                 self.discord_client.authorize()
@@ -108,6 +108,7 @@ class Backend(BackendBase):
         self,
         client_id: str,
         client_secret: str,
+        extra_scopes: list[str],
         access_token: str = "",
         refresh_token: str = "",
     ):
@@ -118,6 +119,7 @@ class Backend(BackendBase):
             return
         self.client_id = client_id
         self.client_secret = client_secret
+        self.extra_scopes = extra_scopes
         self.access_token = access_token
         self.refresh_token = refresh_token
         self.setup_client()

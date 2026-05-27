@@ -7,6 +7,9 @@ toggle-deafen;Toggle Deafen
 toggle-ptt;Toggle Push to Talk
 actions.base.client_id;Client ID
 actions.base.client_secret;Client Secret
+actions.base.extra_permissions.title;Extra Permissions
+actions.base.extra_permissions.voice.title;Voice Permissions
+actions.base.extra_permissions.voice.subtitle;Required for soundboard actions
 actions.base.validate;Validate
 actions.base.credentials.title;Discord Credentials
 actions.info.link.label;Checkout how to configure this plugin on

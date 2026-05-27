@@ -194,12 +194,14 @@ class PluginTemplate(PluginBase):
         settings = self.get_settings()
         client_id = settings.get("client_id", "")
         client_secret = settings.get("client_secret", "")
+        extra_scopes = settings.get("extra_scopes", [])
         access_token = settings.get("access_token", "")
         refresh_token = settings.get("refresh_token", "")
         self._thread_pool.submit(
             self.backend.update_client_credentials,
             client_id,
             client_secret,
+            extra_scopes,
             access_token,
             refresh_token,
         )
