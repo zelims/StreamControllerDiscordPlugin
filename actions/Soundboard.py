@@ -1,4 +1,6 @@
-from gi.repository import Adw, Gtk, GLib, Gdk, GdkPixbuf, Gio
+import cairo
+from gi.repository import Adw, Gtk, GLib, Gdk, GdkPixbuf, Gio, Pango, PangoCairo
+from PIL import Image
 
 from loguru import logger as log
 
@@ -11,7 +13,7 @@ CALLBACK_SOUNDS    = "soundboard_sounds"
 CALLBACK_GUILD     = "guild_name"
 
 AVATAR_SIZE = 32
-
+EMOJI_SIZE = 72
 
 class Soundboard(DiscordCore):
     def __init__(self, *args, **kwargs):
@@ -37,8 +39,10 @@ class Soundboard(DiscordCore):
         super().on_ready()
 
         settings = self.get_settings()
-        name = settings.get(SETTING_SOUND_NAME, "")
+        name  = settings.get(SETTING_SOUND_NAME, "")
+        emoji = settings.get("sound_emoji", "")
         self.set_bottom_label(name or self.plugin_base.lm.get("actions.soundboard.no_sound_set"))
+        self._update_key_image(emoji)
 
     def on_key_down(self):
         if not self.backend:
@@ -286,10 +290,53 @@ class Soundboard(DiscordCore):
         return GLib.SOURCE_REMOVE
 
     def _on_sound_row_activated(self, _row, sound_id: str, sound: dict):
+        emoji = sound.get("emoji", "")
         settings = self.get_settings()
-        settings[SETTING_SOUND_ID] = sound_id
-        settings[SETTING_GUILD_ID] = sound["guild_id"]
+        settings[SETTING_SOUND_ID]   = sound_id
+        settings[SETTING_GUILD_ID]   = sound["guild_id"]
         settings[SETTING_SOUND_NAME] = sound["name"]
+        settings["sound_emoji"]      = emoji
         self.set_settings(settings)
         self.set_bottom_label(sound["name"])
+        self._update_key_image(emoji)
         self._schedule_rebuild()
+
+    def _update_key_image(self, emoji: str):
+        """Render the emoji and set it as the key image, or clear if no emoji."""
+        if not emoji:
+            self.set_media(image=None)
+            return
+        img = render_emoji_to_pil(emoji)
+        if img:
+            self.set_media(image=img, size=0.85)
+
+def render_emoji_to_pil(emoji: str, size: int = EMOJI_SIZE) -> "Image.Image | None":
+    """Render an emoji string to a PIL RGBA Image using PangoCairo."""
+    if not emoji:
+        return None
+    try:
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+        ctx = cairo.Context(surface)
+
+        layout = PangoCairo.create_layout(ctx)
+        layout.set_text(emoji, -1)
+
+        desc = Pango.FontDescription()
+        desc.set_family("emoji")
+        desc.set_size(int(size * 0.50) * Pango.SCALE)
+        layout.set_font_description(desc)
+
+        # Center the glyph
+        pw, ph = layout.get_pixel_size()
+        ctx.translate((size - pw) / 2, (size - ph) / 2)
+
+        PangoCairo.show_layout(ctx, layout)
+        surface.flush()
+
+        # cairo stores pixels as BGRA (little-endian ARGB32) - swap to RGBA for PIL
+        buf = surface.get_data()
+        img = Image.frombuffer("RGBA", (size, size), buf, "raw", "BGRA", 0, 1)
+        return img.copy()
+    except Exception as ex:
+        log.warning(f"Failed to render emoji {emoji!r}: {ex}")
+        return None
