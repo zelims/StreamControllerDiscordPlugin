@@ -1,0 +1,295 @@
+from gi.repository import Adw, Gtk, GLib, Gdk, GdkPixbuf, Gio
+
+from loguru import logger as log
+
+from .DiscordCore import DiscordCore
+
+SETTING_SOUND_ID   = "sound_id"
+SETTING_GUILD_ID   = "guild_id"
+SETTING_SOUND_NAME = "sound_name"
+CALLBACK_SOUNDS    = "soundboard_sounds"
+CALLBACK_GUILD     = "guild_name"
+
+AVATAR_SIZE = 32
+
+
+class Soundboard(DiscordCore):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.has_configuration = True
+
+        # {sound_id: {sound_id, guild_id, name, emoji}}
+        self._sounds: dict[str, dict] = {}
+        # {guild_id: {"name": str, "icon_bytes": bytes | None, "texture": Gdk.Texture | None}}
+        self._guilds: dict[str, dict] = {}
+
+        # define UI
+        self._sounds_list: Gtk.ListBox | None = None
+        self._refresh_btn: Gtk.Button | None = None
+        self._spinner: Gtk.Spinner | None = None
+        self._rebuild_source_id: int = 0
+
+        # register callbacks
+        self.plugin_base.add_callback(CALLBACK_SOUNDS, self._on_sounds_received)
+        self.plugin_base.add_callback(CALLBACK_GUILD, self._on_guild_name_received)
+
+    def on_ready(self):
+        super().on_ready()
+
+        settings = self.get_settings()
+        name = settings.get(SETTING_SOUND_NAME, "")
+        self.set_bottom_label(name or self.plugin_base.lm.get("actions.soundboard.no_sound_set"))
+
+    def on_key_down(self):
+        if not self.backend:
+            self.set_bottom_label(self.plugin_base.lm.get("actions.soundboard.backend_error"))
+            return
+        if not self.backend.is_authed():
+            self.set_bottom_label(self.plugin_base.lm.get("actions.soundboard.no_auth"))
+            return
+
+        settings = self.get_settings()
+        sound_id = settings.get(SETTING_SOUND_ID, "")
+        guild_id = settings.get(SETTING_GUILD_ID, None)
+
+        if not sound_id:
+            self.set_bottom_label(self.plugin_base.lm.get("actions.soundboard.pick_sound"))
+            return
+
+        self.backend.play_soundboard_sound(sound_id, guild_id)
+
+    def on_delete(self):
+        self.plugin_base.clear_callbacks(CALLBACK_SOUNDS, self._on_sounds_received)
+        self.plugin_base.clear_callbacks(CALLBACK_GUILD, self._on_guild_name_received)
+
+    def get_config_rows(self) -> list:
+        self._refresh_btn = Gtk.Button(
+            label=self.plugin_base.lm.get("actions.soundboard.refresh")
+        )
+        self._refresh_btn.set_valign(Gtk.Align.CENTER)
+        self._refresh_btn.connect("clicked", self._on_refresh_clicked)
+
+        self._spinner = Gtk.Spinner()
+        self._spinner.set_valign(Gtk.Align.CENTER)
+        self._spinner.set_visible(False)
+
+        refresh_row = Adw.ActionRow(
+            title=self.plugin_base.lm.get("actions.soundboard.refresh_description")
+        )
+        refresh_row.add_suffix(self._spinner)
+        refresh_row.add_suffix(self._refresh_btn)
+
+        self._sounds_list = Gtk.ListBox()
+        self._sounds_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self._sounds_list.add_css_class("boxed-list")
+        self._sounds_list.set_margin_top(8)
+
+        # restore cached data
+        cached_sounds = getattr(self.backend, "_soundboard_sounds", {})
+        cached_names  = getattr(self.backend, "_guild_names", {})
+        cached_icons  = getattr(self.backend, "_guild_icons", {})
+
+        for sid, sound in cached_sounds.items():
+            self._sounds[str(sid)] = {
+                "sound_id": str(sound.get("sound_id", sid)),
+                "guild_id": str(sound.get("guild_id", "0")),
+                "name":     str(sound.get("name", "")),
+                "emoji":    str(sound.get("emoji", "")),
+            }
+
+        for gid, gname in cached_names.items():
+            gid = str(gid)
+            icon_bytes = bytes(cached_icons[gid]) if gid in cached_icons else None
+            self._guilds[gid] = {
+                "name": str(gname),
+                "icon_bytes": icon_bytes,
+                "texture": None
+            }
+
+        if self._sounds:
+            self._rebuild_sounds_list()
+        else:
+            self._set_loading(True)
+            self._trigger_refresh()
+
+        return [self._sounds_list, refresh_row]
+
+    def _on_refresh_clicked(self, _btn):
+        self._set_loading(True)
+        self._trigger_refresh()
+
+    def _trigger_refresh(self):
+        """Request a fresh soundboard list from Discord."""
+        if not self.backend:
+            log.warning("Cannot refresh sounds: no backend")
+            GLib.idle_add(self._set_loading, False)
+            return
+        if not self.backend.is_authed():
+            log.warning("Cannot refresh sounds: not authenticated")
+            GLib.idle_add(self._set_loading, False)
+            return
+
+        self.backend.clear_soundboard_sounds()
+        self.backend.get_soundboard_sounds()
+
+    def _set_loading(self, loading: bool):
+        """Toggle spinner/button state."""
+        if self._refresh_btn:
+            self._refresh_btn.set_sensitive(not loading)
+        if self._spinner:
+            self._spinner.set_visible(loading)
+            if loading:
+                self._spinner.start()
+            else:
+                self._spinner.stop()
+
+    def _on_sounds_received(self, sounds: dict[str, dict]):
+        """Called when the full soundboard list arrives."""
+        # Materialize RPyC netrefs immediately - access times out if deferred
+        for sid, s in sounds.items():
+            sound_id = str(sid)
+            self._sounds[sound_id] = {
+                "sound_id": str(s.get("sound_id", sound_id)),
+                "guild_id": str(s.get("guild_id", "0")),
+                "name":     str(s.get("name", "")),
+                "emoji":    str(s.get("emoji", ""))
+            }
+
+        # Request guild info for any guild we haven't resolved yet
+        guild_ids = {s["guild_id"] for s in self._sounds.values()}
+        for guild_id in guild_ids:
+            if guild_id == "0":
+                self._guilds.setdefault("0", {
+                        "name": self.plugin_base.lm.get("actions.soundboard.default_guild"),
+                        "icon_bytes": None,
+                        "texture": None
+                    })
+            elif guild_id not in self._guilds:
+                self.backend.get_guild(guild_id)
+
+        self._schedule_rebuild()
+
+    def _on_guild_name_received(self, data: dict):
+        """Called for each GET_GUILD response."""
+        guild_id   = str(data.get("guild_id", ""))
+        guild_name = str(data.get("guild_name", guild_id))
+
+        if not guild_id:
+            return
+
+        # Backend has already fetched the icon bytes and passes them directly
+        raw = data.get("icon_bytes", None)
+        icon_bytes = bytes(raw) if raw is not None else None
+        has_icon = 'yes' if icon_bytes else 'no'
+
+        log.debug(f"_on_guild_name_received(): {guild_id!r} -> {guild_name!r} icon={has_icon}")
+        # Preserve existing texture if we already decoded it; reset if bytes changed
+        existing = self._guilds.get(guild_id, {})
+        texture  = existing.get("texture") if existing.get("icon_bytes") == icon_bytes else None
+
+        self._guilds[guild_id] = {
+            "name":       guild_name,
+            "icon_bytes": icon_bytes,
+            "texture":    texture,
+        }
+        self._schedule_rebuild()
+
+    def _bytes_to_texture(self, data: bytes) -> "Gdk.Texture | None":
+        """Convert raw image bytes to a Gdk.Texture."""
+        try:
+            stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(data))
+            pixbuf = GdkPixbuf.Pixbuf.new_from_stream_at_scale(
+                stream, AVATAR_SIZE, AVATAR_SIZE, True, None
+            )
+            return Gdk.Texture.new_for_pixbuf(pixbuf)
+        except Exception as ex:
+            log.warning(f"Failed to decode guild icon: {ex}")
+            return None
+
+    def _schedule_rebuild(self):
+        """Coalesce rapid successive rebuilds into one GTK-thread update."""
+        if self._rebuild_source_id:
+            GLib.source_remove(self._rebuild_source_id)
+        self._rebuild_source_id = GLib.idle_add(self._rebuild_sounds_list)
+
+    def _rebuild_sounds_list(self):
+        """Tear down and rebuild the guild expander rows."""
+        self._rebuild_source_id = 0
+        if self._sounds_list is None:
+            return GLib.SOURCE_REMOVE
+
+        # Remove all existing children
+        while (child := self._sounds_list.get_first_child()) is not None:
+            self._sounds_list.remove(child)
+
+        if not self._sounds:
+            placeholder = Adw.ActionRow(
+                title=self.plugin_base.lm.get("actions.soundboard.no_sounds_found")
+            )
+            placeholder.set_sensitive(False)
+            self._sounds_list.append(placeholder)
+            GLib.idle_add(self._set_loading, False)
+            return GLib.SOURCE_REMOVE
+
+        saved_id = self.get_settings().get(SETTING_SOUND_ID, "")
+
+        # Group sounds by guild_id, then sort groups alphabetically by guild name
+        groups: dict[str, list[str]] = {}
+        for sound_id, sound in self._sounds.items():
+            groups.setdefault(sound["guild_id"], []).append(sound_id)
+
+        sorted_groups = sorted(
+            groups.items(),
+            key=lambda item: self._guilds.get(item[0], {}).get("name", item[0]).casefold()
+        )
+
+        for guild_id, sound_ids in sorted_groups:
+            guild_info = self._guilds.get(guild_id, {})
+            guild_name = guild_info.get("name", f"Guild {guild_id}")
+
+            # Build texture from cached bytes on the GTK thread if not yet done
+            texture = guild_info.get("texture")
+            if texture is None and guild_info.get("icon_bytes"):
+                texture = self._bytes_to_texture(guild_info["icon_bytes"])
+                guild_info["texture"] = texture  # cache for next rebuild
+
+            expander = Adw.ExpanderRow(title=guild_name)
+            expander.set_margin_bottom(4)
+
+            avatar = Adw.Avatar(size=AVATAR_SIZE, text=guild_name, show_initials=True)
+            if texture:
+                avatar.set_custom_image(texture)
+            expander.add_prefix(avatar)
+
+            if saved_id in sound_ids:
+                expander.set_expanded(True)
+
+            for sound_id in sound_ids:
+                sound = self._sounds[sound_id]
+                emoji = sound.get("emoji", "")
+                label = f"{emoji} {sound['name']}".strip()
+
+                row = Adw.ActionRow(title=label)
+                row.set_activatable(True)
+
+                check = Gtk.Image.new_from_icon_name("object-select-symbolic")
+                check.set_visible(sound_id == saved_id)
+                row.add_suffix(check)
+
+                row.connect("activated", self._on_sound_row_activated, sound_id, sound)
+                expander.add_row(row)
+
+            self._sounds_list.append(expander)
+
+        GLib.idle_add(self._set_loading, False)
+
+        return GLib.SOURCE_REMOVE
+
+    def _on_sound_row_activated(self, _row, sound_id: str, sound: dict):
+        settings = self.get_settings()
+        settings[SETTING_SOUND_ID] = sound_id
+        settings[SETTING_GUILD_ID] = sound["guild_id"]
+        settings[SETTING_SOUND_NAME] = sound["name"]
+        self.set_settings(settings)
+        self.set_bottom_label(sound["name"])
+        self._schedule_rebuild()

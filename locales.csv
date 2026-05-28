@@ -17,3 +17,11 @@ actions.info.link.text;GitHub
 actions.base.credentials.authenticated;Authenticated successfully
 actions.base.credentials.failed;Failed to authenticate
 actions.base.credentials.missing_client_info;Missing Client ID or Client Secret
+actions.soundboard.backend_error;Backend error
+actions.soundboard.no_auth;Not authed
+actions.soundboard.no_sound_set;No sound set
+actions.soundboard.no_sounds_found;No sounds found
+actions.soundboard.pick_sound;Pick a sound
+actions.soundboard.refresh;Refresh
+actions.soundboard.refresh_description;Clear cache and refresh sounds
+actions.soundboard.default_guild;Default Sounds

@@ -21,6 +21,7 @@ from .actions.ChangeVoiceChannel import ChangeVoiceChannel
 from .actions.ChangeTextChannel import ChangeTextChannel
 from .actions.TogglePTT import TogglePTT
 from .actions.UserVolume import UserVolume
+from .actions.Soundboard import Soundboard
 
 # Import event IDs
 from .discordrpc.commands import VOICE_CHANNEL_SELECT, VOICE_SETTINGS_UPDATE, GET_CHANNEL
@@ -187,6 +188,20 @@ class PluginTemplate(PluginBase):
             },
         )
         self.add_action_holder(user_volume)
+
+        play_soundboard = ActionHolder(
+            plugin_base=self,
+            action_base=Soundboard,
+            action_id="com_imdevinc_StreamControllerDiscordPlugin::Soundboard",
+            action_name="Soundboard",
+            action_support={
+                Input.Key: ActionInputSupport.SUPPORTED,
+                Input.Dial: ActionInputSupport.UNTESTED,
+                Input.Touchscreen: ActionInputSupport.UNTESTED,
+            },
+        )
+        self.add_action_holder(play_soundboard)
+
 
     def setup_backend(self):
         if self.backend and self.backend.is_authed():

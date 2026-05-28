@@ -197,3 +197,14 @@ class AsyncDiscord:
     def get_channel(self, channel_id: str):
         """Get channel information including voice states for voice channels."""
         self._send_rpc_command(GET_CHANNEL, {"channel_id": channel_id})
+
+    def get_guild(self, guild_id: str):
+        """Get guild information including name."""
+        self._send_rpc_command(GET_GUILD, {"guild_id": guild_id})
+
+    def get_soundboard_sounds(self):
+        self._send_rpc_command(GET_SOUNDBOARD_SOUNDS)
+
+    def play_soundboard_sound(self, sound_id: str, guild_id: str):
+        args: dict = {"sound_id": sound_id, "guild_id": guild_id}
+        self._send_rpc_command(PLAY_SOUNDBOARD_SOUND, args)
