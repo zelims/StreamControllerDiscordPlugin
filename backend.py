@@ -90,11 +90,13 @@ class Backend(BackendBase):
                     sounds_raw = data.get("sounds", []) if isinstance(data, dict) else []
 
                 for s in sounds_raw:
+                    emoji_id = s.get("emoji_id")
                     self.add_soundboard_sound({
                         "sound_id": str(s.get("sound_id", "0")),
                         "guild_id": str(s.get("guild_id", "0")),
-                        "name": s.get("name", "Unknown"),
-                        "emoji": s.get("emoji_name") or ""
+                        "name":     s.get("name", "Unknown"),
+                        "emoji":    s.get("emoji_name") or "",
+                        "emoji_id": str(emoji_id) if emoji_id else "",
                     })
                 self.frontend.trigger_event(commands.GET_SOUNDBOARD_SOUNDS, self._soundboard_sounds)
             case commands.GET_GUILD:
@@ -107,7 +109,7 @@ class Backend(BackendBase):
                     # Fetch and cache icon bytes in the backend so they survive
                     # across frontend action instances
                     if icon_url and guild_id not in self._guild_icons:
-                        icon_bytes = self._fetch_icon_bytes(icon_url)
+                        icon_bytes = self.fetch_icon_bytes(icon_url)
                         if icon_bytes:
                             self._guild_icons[guild_id] = icon_bytes
                     guild = {
@@ -322,8 +324,9 @@ class Backend(BackendBase):
         self._soundboard_sounds[sound_id] = {
             "sound_id": sound_id,
             "guild_id": sound["guild_id"],
-            "name": sound["name"],
-            "emoji": sound["emoji"]
+            "name":     sound["name"],
+            "emoji":    sound["emoji"],
+            "emoji_id": sound.get("emoji_id", ""),
         }
 
     def get_soundboard_sounds(self) -> bool:
@@ -342,7 +345,7 @@ class Backend(BackendBase):
         self.discord_client.play_soundboard_sound(sound_id, guild_id)
         return True
 
-    def _fetch_icon_bytes(self, url: str) -> bytes | None:
+    def fetch_icon_bytes(self, url: str) -> bytes | None:
         """Download guild icon to raw bytes. Runs on the backend polling thread."""
         try:
             resp = requests.get(url, timeout=5)

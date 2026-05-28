@@ -1,3 +1,4 @@
+import io
 import cairo
 from gi.repository import Adw, Gtk, GLib, Gdk, GdkPixbuf, Gio, Pango, PangoCairo
 from PIL import Image
@@ -47,12 +48,12 @@ class Soundboard(DiscordCore):
 
     def on_ready(self):
         super().on_ready()
-
         settings = self.get_settings()
-        name  = settings.get(SETTING_SOUND_NAME, "")
-        emoji = settings.get("sound_emoji", "")
+        name     = settings.get(SETTING_SOUND_NAME, "")
+        emoji    = settings.get("sound_emoji", "")
+        emoji_id = settings.get("sound_emoji_id", "")
         self.set_bottom_label(name or self.plugin_base.lm.get("actions.soundboard.no_sound_set"))
-        self._update_key_image(emoji)
+        self._update_key_image(emoji, emoji_id)
 
     def create_event_assigners(self):
         self.event_manager.add_event_assigner(
@@ -117,6 +118,7 @@ class Soundboard(DiscordCore):
                 "guild_id": str(sound.get("guild_id", "0")),
                 "name":     str(sound.get("name", "")),
                 "emoji":    str(sound.get("emoji", "")),
+                "emoji_id": str(sound.get("emoji_id", "")),
             }
 
         for gid, gname in cached_names.items():
@@ -174,7 +176,8 @@ class Soundboard(DiscordCore):
                 "sound_id": str(s.get("sound_id", sound_id)),
                 "guild_id": str(s.get("guild_id", "0")),
                 "name":     str(s.get("name", "")),
-                "emoji":    str(s.get("emoji", ""))
+                "emoji":    str(s.get("emoji", "")),
+                "emoji_id": str(s.get("emoji_id", "")),
             }
 
         # Request guild info for any guild we haven't resolved yet
@@ -309,25 +312,40 @@ class Soundboard(DiscordCore):
         return GLib.SOURCE_REMOVE
 
     def _on_sound_row_activated(self, _row, sound_id: str, sound: dict):
-        emoji = sound.get("emoji", "")
+        emoji    = sound.get("emoji", "")
+        emoji_id = sound.get("emoji_id", "")
         settings = self.get_settings()
         settings[SETTING_SOUND_ID]   = sound_id
         settings[SETTING_GUILD_ID]   = sound["guild_id"]
         settings[SETTING_SOUND_NAME] = sound["name"]
         settings["sound_emoji"]      = emoji
+        settings["sound_emoji_id"]   = emoji_id
         self.set_settings(settings)
         self.set_bottom_label(sound["name"])
-        self._update_key_image(emoji)
+        # HTTP fetch must not block the GTK thread
+        self._update_key_image(emoji, emoji_id)
         self._schedule_rebuild()
 
-    def _update_key_image(self, emoji: str):
-        """Render the emoji and set it as the key image, or clear if no emoji."""
-        if not emoji:
-            self.set_media(image=None)
-            return
-        img = render_emoji_to_pil(emoji)
+    def _update_key_image(self, emoji: str, emoji_id: str = ""):
+        """Fetch/render the emoji and push it to the key. Safe to call from any thread."""
+        img = None
+
+        if emoji_id:
+            url = f"https://cdn.discordapp.com/emojis/{emoji_id}.png?size=64"
+            raw = self.backend.fetch_icon_bytes(url)
+            if raw:
+                try:
+                    img = Image.open(io.BytesIO(bytes(raw))).convert("RGBA")
+                except Exception as ex:
+                    log.warning(f"Failed to decode custom emoji {emoji_id}: {ex}")
+
+        if img is None and emoji:
+            img = render_emoji_to_pil(emoji)
+
         if img:
-            self.set_media(image=img, size=0.85)
+            GLib.idle_add(self.set_media, img, None, 0.85)
+        else:
+            GLib.idle_add(self.set_media, None)
 
 def render_emoji_to_pil(emoji: str, size: int = EMOJI_SIZE) -> "Image.Image | None":
     """Render an emoji string to a PIL RGBA Image using PangoCairo."""
