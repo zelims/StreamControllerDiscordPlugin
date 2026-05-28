@@ -24,7 +24,13 @@ from .actions.UserVolume import UserVolume
 from .actions.Soundboard import Soundboard
 
 # Import event IDs
-from .discordrpc.commands import VOICE_CHANNEL_SELECT, VOICE_SETTINGS_UPDATE, GET_CHANNEL
+from .discordrpc.commands import (
+    VOICE_CHANNEL_SELECT,
+    VOICE_SETTINGS_UPDATE,
+    GET_CHANNEL,
+    GET_SOUNDBOARD_SOUNDS,
+    GET_GUILD
+)
 
 
 class PluginTemplate(PluginBase):
@@ -92,10 +98,22 @@ class PluginTemplate(PluginBase):
             event_id_suffix=GET_CHANNEL,
         )
 
+        get_soundboard_sounds = EventHolder(
+            plugin_base=self,
+            event_id_suffix=GET_SOUNDBOARD_SOUNDS,
+        )
+
+        get_guild = EventHolder(
+            plugin_base=self,
+            event_id_suffix=GET_GUILD,
+        )
+
         self.add_event_holders([
             voice_channel_select,
             voice_settings_update,
             get_channel,
+            get_soundboard_sounds,
+            get_guild
         ])
 
 

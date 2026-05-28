@@ -5,12 +5,14 @@ from PIL import Image
 from loguru import logger as log
 
 from .DiscordCore import DiscordCore
+from src.backend.PluginManager.EventAssigner import EventAssigner
+from src.backend.PluginManager.InputBases import Input
+
+from ..discordrpc.commands import GET_SOUNDBOARD_SOUNDS, GET_GUILD
 
 SETTING_SOUND_ID   = "sound_id"
 SETTING_GUILD_ID   = "guild_id"
 SETTING_SOUND_NAME = "sound_name"
-CALLBACK_SOUNDS    = "soundboard_sounds"
-CALLBACK_GUILD     = "guild_name"
 
 AVATAR_SIZE = 32
 EMOJI_SIZE = 72
@@ -32,8 +34,16 @@ class Soundboard(DiscordCore):
         self._rebuild_source_id: int = 0
 
         # register callbacks
-        self.plugin_base.add_callback(CALLBACK_SOUNDS, self._on_sounds_received)
-        self.plugin_base.add_callback(CALLBACK_GUILD, self._on_guild_name_received)
+        #self.plugin_base.add_callback(CALLBACK_SOUNDS, self._on_sounds_received)
+        #self.plugin_base.add_callback(CALLBACK_GUILD, self._on_guild_name_received)
+        self.plugin_base.connect_to_event(
+                event_id=f"{self.plugin_base.get_plugin_id()}::{GET_SOUNDBOARD_SOUNDS}",
+                callback=self._on_sounds_received,
+                )
+        self.plugin_base.connect_to_event(
+                event_id=f"{self.plugin_base.get_plugin_id()}::{GET_GUILD}",
+                callback=self._on_guild_name_received,
+                )
 
     def on_ready(self):
         super().on_ready()
@@ -44,7 +54,17 @@ class Soundboard(DiscordCore):
         self.set_bottom_label(name or self.plugin_base.lm.get("actions.soundboard.no_sound_set"))
         self._update_key_image(emoji)
 
-    def on_key_down(self):
+    def create_event_assigners(self):
+        self.event_manager.add_event_assigner(
+            EventAssigner(
+                id="play-sound",
+                ui_label="play-sound",
+                default_event=Input.Key.Events.DOWN,
+                callback=self._on_press,
+            )
+        )
+
+    def _on_press(self, _):
         if not self.backend:
             self.set_bottom_label(self.plugin_base.lm.get("actions.soundboard.backend_error"))
             return
@@ -60,11 +80,9 @@ class Soundboard(DiscordCore):
             self.set_bottom_label(self.plugin_base.lm.get("actions.soundboard.pick_sound"))
             return
 
-        self.backend.play_soundboard_sound(sound_id, guild_id)
+        log.debug(f"Playing sound {self._sounds[sound_id]['name']}")
 
-    def on_delete(self):
-        self.plugin_base.clear_callbacks(CALLBACK_SOUNDS, self._on_sounds_received)
-        self.plugin_base.clear_callbacks(CALLBACK_GUILD, self._on_guild_name_received)
+        self.backend.play_soundboard_sound(sound_id, guild_id)
 
     def get_config_rows(self) -> list:
         self._refresh_btn = Gtk.Button(
@@ -147,9 +165,9 @@ class Soundboard(DiscordCore):
             else:
                 self._spinner.stop()
 
-    def _on_sounds_received(self, sounds: dict[str, dict]):
+    def _on_sounds_received(self, *args, **kwargs):
         """Called when the full soundboard list arrives."""
-        # Materialize RPyC netrefs immediately - access times out if deferred
+        sounds = args[1]
         for sid, s in sounds.items():
             sound_id = str(sid)
             self._sounds[sound_id] = {
@@ -173,8 +191,9 @@ class Soundboard(DiscordCore):
 
         self._schedule_rebuild()
 
-    def _on_guild_name_received(self, data: dict):
+    def _on_guild_name_received(self, *args, **kwargs):
         """Called for each GET_GUILD response."""
+        data = args[1]
         guild_id   = str(data.get("guild_id", ""))
         guild_name = str(data.get("guild_name", guild_id))
 

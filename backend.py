@@ -96,7 +96,7 @@ class Backend(BackendBase):
                         "name": s.get("name", "Unknown"),
                         "emoji": s.get("emoji_name") or ""
                     })
-                self.frontend.handle_callback("soundboard_sounds", self._soundboard_sounds)
+                self.frontend.trigger_event(commands.GET_SOUNDBOARD_SOUNDS, self._soundboard_sounds)
             case commands.GET_GUILD:
                 data = event.get("data", {}) or {}
                 guild_id = str(data.get("id", ""))
@@ -110,11 +110,12 @@ class Backend(BackendBase):
                         icon_bytes = self._fetch_icon_bytes(icon_url)
                         if icon_bytes:
                             self._guild_icons[guild_id] = icon_bytes
-                    self.frontend.handle_callback("guild_name", {
+                    guild = {
                         "guild_id":   guild_id,
                         "guild_name": guild_name,
                         "icon_bytes": self._guild_icons.get(guild_id),
-                    })
+                    }
+                    self.frontend.trigger_event(commands.GET_GUILD, guild)
 
     def _update_tokens(self, access_token: str = "", refresh_token: str = ""):
         self.access_token = access_token
