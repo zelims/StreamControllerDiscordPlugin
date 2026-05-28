@@ -25,6 +25,7 @@ class Backend(BackendBase):
         self._soundboard_sounds: dict[str, dict] = {}
         self._guild_names: dict[str, str] = {}   # {guild_id: guild_name}
         self._guild_icons: dict[str, bytes] = {}  # {guild_id: raw png/jpg bytes}
+        self._soundboard_emoji_bytes: dict[str, bytes] = {}  # {emoji_id: raw png bytes}
 
     def discord_callback(self, code, event):
         if code == 0:
@@ -346,14 +347,25 @@ class Backend(BackendBase):
         return True
 
     def fetch_icon_bytes(self, url: str) -> bytes | None:
-        """Download guild icon to raw bytes. Runs on the backend polling thread."""
+        """Download an image URL to raw bytes."""
         try:
             resp = requests.get(url, timeout=5)
             resp.raise_for_status()
             return resp.content
         except Exception as ex:
-            log.warning(f"Failed to fetch guild icon {url}: {ex}")
+            log.warning(f"Failed to fetch icon {url}: {ex}")
             return None
+
+    def get_soundboard_emoji_bytes(self, emoji_id: str) -> bytes | None:
+        """Return cached bytes for a custom emoji, fetching from CDN if needed."""
+        if not emoji_id:
+            return None
+        if emoji_id not in self._soundboard_emoji_bytes:
+            url = f"https://cdn.discordapp.com/emojis/{emoji_id}.png?size=64"
+            data = self.fetch_icon_bytes(url)
+            if data:
+                self._soundboard_emoji_bytes[emoji_id] = data
+        return self._soundboard_emoji_bytes.get(emoji_id)
 
     def get_guild(self, guild_id: str) -> bool:
         """Request guild info (including name) for a given guild_id."""

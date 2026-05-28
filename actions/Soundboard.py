@@ -23,10 +23,14 @@ class Soundboard(DiscordCore):
         super().__init__(*args, **kwargs)
         self.has_configuration = True
 
-        # {sound_id: {sound_id, guild_id, name, emoji}}
+        # {sound_id: {sound_id, guild_id, name, emoji, emoji_id}}
         self._sounds: dict[str, dict] = {}
         # {guild_id: {"name": str, "icon_bytes": bytes | None, "texture": Gdk.Texture | None}}
         self._guilds: dict[str, dict] = {}
+        # {emoji_id: bytes}
+        self._emoji_bytes: dict[str, bytes] = {}
+        # {emoji_id: Gdk.Texture | None}
+        self._emoji_textures: dict[str, "Gdk.Texture | None"] = {}
 
         # define UI
         self._sounds_list: Gtk.ListBox | None = None
@@ -108,9 +112,10 @@ class Soundboard(DiscordCore):
         self._sounds_list.set_margin_top(8)
 
         # restore cached data
-        cached_sounds = getattr(self.backend, "_soundboard_sounds", {})
-        cached_names  = getattr(self.backend, "_guild_names", {})
-        cached_icons  = getattr(self.backend, "_guild_icons", {})
+        cached_sounds      = getattr(self.backend, "_soundboard_sounds", {})
+        cached_names       = getattr(self.backend, "_guild_names", {})
+        cached_icons       = getattr(self.backend, "_guild_icons", {})
+        cached_emoji_bytes = getattr(self.backend, "_soundboard_emoji_bytes", {})
 
         for sid, sound in cached_sounds.items():
             self._sounds[str(sid)] = {
@@ -129,6 +134,12 @@ class Soundboard(DiscordCore):
                 "icon_bytes": icon_bytes,
                 "texture": None
             }
+
+        # load cached emoji bytes
+        for eid, raw in cached_emoji_bytes.items():
+            eid = str(eid)
+            if eid not in self._emoji_bytes and raw:
+                self._emoji_bytes[eid] = bytes(raw)
 
         if self._sounds:
             self._rebuild_sounds_list()
@@ -192,6 +203,14 @@ class Soundboard(DiscordCore):
             elif guild_id not in self._guilds:
                 self.backend.get_guild(guild_id)
 
+        # fetch custom emoji bytes
+        for sound in self._sounds.values():
+            emoji_id = sound.get("emoji_id", "")
+            if emoji_id and emoji_id not in self._emoji_bytes:
+                raw = self.backend.get_soundboard_emoji_bytes(emoji_id)
+                if raw:
+                    self._emoji_bytes[emoji_id] = bytes(raw)
+
         self._schedule_rebuild()
 
     def _on_guild_name_received(self, *args, **kwargs):
@@ -203,13 +222,14 @@ class Soundboard(DiscordCore):
         if not guild_id:
             return
 
-        # Backend has already fetched the icon bytes and passes them directly
+        # get icon bytes
         raw = data.get("icon_bytes", None)
         icon_bytes = bytes(raw) if raw is not None else None
         has_icon = 'yes' if icon_bytes else 'no'
 
         log.debug(f"_on_guild_name_received(): {guild_id!r} -> {guild_name!r} icon={has_icon}")
-        # Preserve existing texture if we already decoded it; reset if bytes changed
+
+        # Preserve existing texture
         existing = self._guilds.get(guild_id, {})
         texture  = existing.get("texture") if existing.get("icon_bytes") == icon_bytes else None
 
@@ -231,6 +251,19 @@ class Soundboard(DiscordCore):
         except Exception as ex:
             log.warning(f"Failed to decode guild icon: {ex}")
             return None
+
+    def _get_emoji_texture(self, emoji_id: str) -> "Gdk.Texture | None":
+        """Return a cached Gdk.Texture for a custom emoji, decoding from local bytes if needed."""
+        if emoji_id in self._emoji_textures and self._emoji_textures[emoji_id] is not None:
+            return self._emoji_textures[emoji_id]
+
+        raw = self._emoji_bytes.get(emoji_id)
+        if not raw:
+            return None
+
+        texture = self._bytes_to_texture(raw)
+        self._emoji_textures[emoji_id] = texture
+        return texture
 
     def _schedule_rebuild(self):
         """Coalesce rapid successive rebuilds into one GTK-thread update."""
@@ -291,12 +324,25 @@ class Soundboard(DiscordCore):
                 expander.set_expanded(True)
 
             for sound_id in sound_ids:
-                sound = self._sounds[sound_id]
-                emoji = sound.get("emoji", "")
-                label = f"{emoji} {sound['name']}".strip()
+                sound    = self._sounds[sound_id]
+                emoji    = sound.get("emoji", "")
+                emoji_id = sound.get("emoji_id", "")
+
+                # use image prefix for custom; embed in title for unicode
+                if emoji_id:
+                    label   = sound["name"]
+                    texture = self._get_emoji_texture(emoji_id)
+                else:
+                    label   = f"{emoji} {sound['name']}".strip()
+                    texture = None
 
                 row = Adw.ActionRow(title=label)
                 row.set_activatable(True)
+
+                if texture:
+                    img = Gtk.Image.new_from_paintable(texture)
+                    img.set_pixel_size(AVATAR_SIZE)
+                    row.add_prefix(img)
 
                 check = Gtk.Image.new_from_icon_name("object-select-symbolic")
                 check.set_visible(sound_id == saved_id)
@@ -322,20 +368,19 @@ class Soundboard(DiscordCore):
         settings["sound_emoji_id"]   = emoji_id
         self.set_settings(settings)
         self.set_bottom_label(sound["name"])
-        # HTTP fetch must not block the GTK thread
+
         self._update_key_image(emoji, emoji_id)
         self._schedule_rebuild()
 
     def _update_key_image(self, emoji: str, emoji_id: str = ""):
-        """Fetch/render the emoji and push it to the key. Safe to call from any thread."""
+        """Render the emoji and push it to the key."""
         img = None
 
         if emoji_id:
-            url = f"https://cdn.discordapp.com/emojis/{emoji_id}.png?size=64"
-            raw = self.backend.fetch_icon_bytes(url)
+            raw = self._emoji_bytes.get(emoji_id)
             if raw:
                 try:
-                    img = Image.open(io.BytesIO(bytes(raw))).convert("RGBA")
+                    img = Image.open(io.BytesIO(raw)).convert("RGBA")
                 except Exception as ex:
                     log.warning(f"Failed to decode custom emoji {emoji_id}: {ex}")
 
