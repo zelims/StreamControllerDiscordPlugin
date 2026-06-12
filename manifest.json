@@ -1,10 +1,10 @@
 {
-  "version": "1.11.2",
+  "version": "1.11.3",
   "thumbnail": "store/thumbnail.png",
-  "id": "com_imdevinc_StreamControllerDiscordPlugin",
+  "id": "me_zelims_StreamControllerDiscordPlugin",
   "name": "Discord",
-  "author": "ImDevinC",
-  "github": "https://github.com/ImDevinC/StreamControllerDiscordPlugin",
+  "author": "ImDevinC, zelims",
+  "github": "https://github.com/zelims/StreamControllerDiscordPlugin",
   "tags": [
     "discord"
   ],
