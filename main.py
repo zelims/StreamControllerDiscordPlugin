@@ -21,9 +21,16 @@ from .actions.ChangeVoiceChannel import ChangeVoiceChannel
 from .actions.ChangeTextChannel import ChangeTextChannel
 from .actions.TogglePTT import TogglePTT
 from .actions.UserVolume import UserVolume
+from .actions.Soundboard import Soundboard
 
 # Import event IDs
-from .discordrpc.commands import VOICE_CHANNEL_SELECT, VOICE_SETTINGS_UPDATE, GET_CHANNEL
+from .discordrpc.commands import (
+    VOICE_CHANNEL_SELECT,
+    VOICE_SETTINGS_UPDATE,
+    GET_CHANNEL,
+    GET_SOUNDBOARD_SOUNDS,
+    GET_GUILD
+)
 
 
 class PluginTemplate(PluginBase):
@@ -91,10 +98,22 @@ class PluginTemplate(PluginBase):
             event_id_suffix=GET_CHANNEL,
         )
 
+        get_soundboard_sounds = EventHolder(
+            plugin_base=self,
+            event_id_suffix=GET_SOUNDBOARD_SOUNDS,
+        )
+
+        get_guild = EventHolder(
+            plugin_base=self,
+            event_id_suffix=GET_GUILD,
+        )
+
         self.add_event_holders([
             voice_channel_select,
             voice_settings_update,
             get_channel,
+            get_soundboard_sounds,
+            get_guild
         ])
 
 
@@ -188,18 +207,34 @@ class PluginTemplate(PluginBase):
         )
         self.add_action_holder(user_volume)
 
+        play_soundboard = ActionHolder(
+            plugin_base=self,
+            action_base=Soundboard,
+            action_id="com_imdevinc_StreamControllerDiscordPlugin::Soundboard",
+            action_name="Soundboard",
+            action_support={
+                Input.Key: ActionInputSupport.SUPPORTED,
+                Input.Dial: ActionInputSupport.UNTESTED,
+                Input.Touchscreen: ActionInputSupport.UNTESTED,
+            },
+        )
+        self.add_action_holder(play_soundboard)
+
+
     def setup_backend(self):
         if self.backend and self.backend.is_authed():
             return
         settings = self.get_settings()
         client_id = settings.get("client_id", "")
         client_secret = settings.get("client_secret", "")
+        extra_scopes = settings.get("extra_scopes", [])
         access_token = settings.get("access_token", "")
         refresh_token = settings.get("refresh_token", "")
         self._thread_pool.submit(
             self.backend.update_client_credentials,
             client_id,
             client_secret,
+            extra_scopes,
             access_token,
             refresh_token,
         )

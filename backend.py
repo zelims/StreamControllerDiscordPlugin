@@ -1,5 +1,6 @@
 import json
 
+import requests
 from streamcontroller_plugin_tools import BackendBase
 
 from loguru import logger as log
@@ -12,6 +13,7 @@ class Backend(BackendBase):
         super().__init__()
         self.client_id: str = None
         self.client_secret: str = None
+        self.extra_scopes: list[str] = []
         self.access_token: str = None
         self.refresh_token: str = None
         self.discord_client: AsyncDiscord = None
@@ -20,6 +22,10 @@ class Backend(BackendBase):
         self._is_reconnecting: bool = False
         self._voice_channel_users: dict = {}  # {user_id: {username, nick, volume, muted}}
         self._current_user_id: str = None  # Current user's ID (for filtering)
+        self._soundboard_sounds: dict[str, dict] = {}
+        self._guild_names: dict[str, str] = {}   # {guild_id: guild_name}
+        self._guild_icons: dict[str, bytes] = {}  # {guild_id: raw png/jpg bytes}
+        self._soundboard_emoji_bytes: dict[str, bytes] = {}  # {emoji_id: raw png bytes}
 
     def discord_callback(self, code, event):
         if code == 0:
@@ -29,8 +35,9 @@ class Backend(BackendBase):
         except Exception as ex:
             log.error(f"failed to parse discord event: {ex}")
             return
+        log.debug(f"event data: {event}")
         resp_code = (
-            event.get("data").get("code", 0) if event.get("data") is not None else 0
+            event.get("data").get("code", 0) if isinstance(event.get("data"), dict) else 0
         )
         if resp_code in [4006, 4009]:
             if not self.refresh_token:
@@ -66,6 +73,8 @@ class Backend(BackendBase):
                 self._register_callbacks()
                 self._current_user_id = user.get("id")
                 self._get_current_voice_channel()
+                self._soundboard_sounds.clear()
+                self.get_soundboard_sounds()
             case commands.DISPATCH:
                 evt = event.get("evt")
                 self.frontend.trigger_event(evt, event.get("data"))
@@ -76,6 +85,42 @@ class Backend(BackendBase):
                 self.frontend.trigger_event(commands.VOICE_CHANNEL_SELECT, event.get("data"))
             case commands.GET_CHANNEL:
                 self.frontend.trigger_event(commands.GET_CHANNEL, event.get("data"))
+            case commands.GET_SOUNDBOARD_SOUNDS:
+                data = event.get("data")
+                if isinstance(data, list):
+                    sounds_raw = data
+                else:
+                    sounds_raw = data.get("sounds", []) if isinstance(data, dict) else []
+
+                for s in sounds_raw:
+                    emoji_id = s.get("emoji_id")
+                    self.add_soundboard_sound({
+                        "sound_id": str(s.get("sound_id", "0")),
+                        "guild_id": str(s.get("guild_id", "0")),
+                        "name":     s.get("name", "Unknown"),
+                        "emoji":    s.get("emoji_name") or "",
+                        "emoji_id": str(emoji_id) if emoji_id else "",
+                    })
+                self.frontend.trigger_event(commands.GET_SOUNDBOARD_SOUNDS, self._soundboard_sounds)
+            case commands.GET_GUILD:
+                data = event.get("data", {}) or {}
+                guild_id = str(data.get("id", ""))
+                guild_name = data.get("name", guild_id)
+                icon_url = data.get("icon_url", None)
+                if guild_id:
+                    self._guild_names[guild_id] = guild_name
+                    # Fetch and cache icon bytes in the backend so they survive
+                    # across frontend action instances
+                    if icon_url and guild_id not in self._guild_icons:
+                        icon_bytes = self.fetch_icon_bytes(icon_url)
+                        if icon_bytes:
+                            self._guild_icons[guild_id] = icon_bytes
+                    guild = {
+                        "guild_id":   guild_id,
+                        "guild_name": guild_name,
+                        "icon_bytes": self._guild_icons.get(guild_id),
+                    }
+                    self.frontend.trigger_event(commands.GET_GUILD, guild)
 
     def _update_tokens(self, access_token: str = "", refresh_token: str = ""):
         self.access_token = access_token
@@ -89,7 +134,7 @@ class Backend(BackendBase):
             return
         try:
             self._is_reconnecting = True
-            self.discord_client = AsyncDiscord(self.client_id, self.client_secret)
+            self.discord_client = AsyncDiscord(self.client_id, self.client_secret, self.extra_scopes)
             self.discord_client.connect(self.discord_callback)
             if not self.access_token:
                 self.discord_client.authorize()
@@ -108,6 +153,7 @@ class Backend(BackendBase):
         self,
         client_id: str,
         client_secret: str,
+        extra_scopes: list[str],
         access_token: str = "",
         refresh_token: str = "",
     ):
@@ -118,6 +164,7 @@ class Backend(BackendBase):
             return
         self.client_id = client_id
         self.client_secret = client_secret
+        self.extra_scopes = extra_scopes
         self.access_token = access_token
         self.refresh_token = refresh_token
         self.setup_client()
@@ -262,6 +309,72 @@ class Backend(BackendBase):
         self.discord_client.unsubscribe(commands.VOICE_STATE_CREATE, args)
         self.discord_client.unsubscribe(commands.VOICE_STATE_DELETE, args)
         self.discord_client.unsubscribe(commands.VOICE_STATE_UPDATE, args)
+        return True
+
+    def clear_soundboard_sounds(self):
+        self._soundboard_sounds.clear()
+
+    def add_soundboard_sound(self, sound: dict) -> bool:
+        """Add sounds to backend cache."""
+        if not self._ensure_connected():
+            return
+
+        if not sound:
+            return
+
+        sound_id = sound["sound_id"]
+
+        self._soundboard_sounds[sound_id] = {
+            "sound_id": sound_id,
+            "guild_id": sound["guild_id"],
+            "name":     sound["name"],
+            "emoji":    sound["emoji"],
+            "emoji_id": sound.get("emoji_id", ""),
+        }
+
+    def get_soundboard_sounds(self) -> bool:
+        """Request the list of soundboard sounds over IPC."""
+        if not self._ensure_connected():
+            log.warning("Discord client not connected, cannot get soundboard sounds")
+            return False
+        self.discord_client.get_soundboard_sounds()
+        return True
+
+    def play_soundboard_sound(self, sound_id: str = "1", guild_id: str = "0") -> bool:
+        """Play a soundboard sound in the user's current voice channel."""
+        if not self._ensure_connected():
+            log.warning("Discord client not connected, cannot play soundboard sound")
+            return False
+        self.discord_client.play_soundboard_sound(sound_id, guild_id)
+        return True
+
+    def fetch_icon_bytes(self, url: str) -> bytes | None:
+        """Download an image URL to raw bytes."""
+        try:
+            resp = requests.get(url, timeout=5)
+            resp.raise_for_status()
+            return resp.content
+        except Exception as ex:
+            log.warning(f"Failed to fetch icon {url}: {ex}")
+            return None
+
+    def get_soundboard_emoji_bytes(self, emoji_id: str) -> bytes | None:
+        """Return cached bytes for a custom emoji, fetching from CDN if needed."""
+        if not emoji_id:
+            return None
+        if emoji_id not in self._soundboard_emoji_bytes:
+            url = f"https://cdn.discordapp.com/emojis/{emoji_id}.png?size=64"
+            data = self.fetch_icon_bytes(url)
+            if data:
+                self._soundboard_emoji_bytes[emoji_id] = data
+        return self._soundboard_emoji_bytes.get(emoji_id)
+
+    def get_guild(self, guild_id: str) -> bool:
+        """Request guild info (including name) for a given guild_id."""
+        if not self._ensure_connected():
+            log.warning("Discord client not connected, cannot get guild")
+            return False
+        self.discord_client.get_guild(guild_id)
         return True
 
     def close(self):
