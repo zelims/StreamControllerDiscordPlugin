@@ -1,9 +1,4 @@
-> [!NOTE]
-> 2026/06/01
-> I no longer use this plugin, and do not have a very effective way to validate/test changes.
-> As such, this repo is being archived. I would encourage you to check the [StreamController-Store](https://github.com/StreamController/StreamController-Store)
-> for a forked/updated version.
-
+Forked from https://github.com/ImDevinC/StreamControllerDiscordPlugin
 
 > [!NOTE]
 > Only the official Discord application is currently supported. Alternate clients may not work, and
