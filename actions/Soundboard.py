@@ -57,6 +57,26 @@ class Soundboard(DiscordCore):
         emoji    = settings.get("sound_emoji", "")
         emoji_id = settings.get("sound_emoji_id", "")
         self.set_bottom_label(name or self.plugin_base.lm.get("actions.soundboard.no_sound_set"))
+
+        # If the GET_SOUNDBOARD_SOUNDS event fired before this instance was
+        # ready (e.g. actions on page 2), seed self._sounds from the backend cache.
+        if not self._sounds:
+            cached_sounds = getattr(self.backend, "_soundboard_sounds", {})
+            for sid, s in cached_sounds.items():
+                self._sounds[str(sid)] = {
+                    "sound_id": str(s.get("sound_id", sid)),
+                    "guild_id": str(s.get("guild_id", "0")),
+                    "name":     str(s.get("name", "")),
+                    "emoji":    str(s.get("emoji", "")),
+                    "emoji_id": str(s.get("emoji_id", "")),
+                }
+
+        if emoji_id and emoji_id not in self._emoji_bytes:
+            cached_emoji = getattr(self.backend, "_soundboard_emoji_bytes", {})
+            raw = cached_emoji.get(emoji_id)
+            if raw:
+                self._emoji_bytes[emoji_id] = bytes(raw)
+
         self._update_key_image(emoji, emoji_id)
 
     def create_event_assigners(self):
@@ -85,7 +105,7 @@ class Soundboard(DiscordCore):
             self.set_bottom_label(self.plugin_base.lm.get("actions.soundboard.pick_sound"))
             return
 
-        log.debug(f"Playing sound {self._sounds[sound_id]['name']}")
+        log.debug(f"Playing sound {self._sounds.get(sound_id, {}).get('name', sound_id)}")
 
         self.backend.play_soundboard_sound(sound_id, guild_id)
 
