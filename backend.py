@@ -73,6 +73,8 @@ class Backend(BackendBase):
                 self._register_callbacks()
                 self._current_user_id = user.get("id")
                 self._get_current_voice_channel()
+                self._soundboard_sounds.clear()
+                self.get_soundboard_sounds()
             case commands.DISPATCH:
                 evt = event.get("evt")
                 self.frontend.trigger_event(evt, event.get("data"))
