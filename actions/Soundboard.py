@@ -52,32 +52,22 @@ class Soundboard(DiscordCore):
 
     def on_ready(self):
         super().on_ready()
-        settings = self.get_settings()
-        name     = settings.get(SETTING_SOUND_NAME, "")
-        emoji    = settings.get("sound_emoji", "")
-        emoji_id = settings.get("sound_emoji_id", "")
-        self.set_bottom_label(name or self.plugin_base.lm.get("actions.soundboard.no_sound_set"))
 
-        # If the GET_SOUNDBOARD_SOUNDS event fired before this instance was
-        # ready (e.g. actions on page 2), seed self._sounds from the backend cache.
-        if not self._sounds:
-            cached_sounds = getattr(self.backend, "_soundboard_sounds", {})
-            for sid, s in cached_sounds.items():
-                self._sounds[str(sid)] = {
-                    "sound_id": str(s.get("sound_id", sid)),
-                    "guild_id": str(s.get("guild_id", "0")),
-                    "name":     str(s.get("name", "")),
-                    "emoji":    str(s.get("emoji", "")),
-                    "emoji_id": str(s.get("emoji_id", "")),
-                }
-
-        if emoji_id and emoji_id not in self._emoji_bytes:
-            cached_emoji = getattr(self.backend, "_soundboard_emoji_bytes", {})
-            raw = cached_emoji.get(emoji_id)
+        emoji_id = self.get_settings().get("sound_emoji_id", "")
+        if emoji_id and emoji_id not in self._emoji_bytes and self.backend:
+            raw = self.backend.get_soundboard_emoji_bytes(emoji_id)
             if raw:
                 self._emoji_bytes[emoji_id] = bytes(raw)
 
-        self._update_key_image(emoji, emoji_id)
+        self._refresh_key_display()
+
+        # self.backend is an RPC proxy into a separate process, and its server
+        # config blocks remote access to private (underscore-prefixed) attributes,
+        # so we can't peek at its caches directly. If this instance was created
+        # after the initial sounds broadcast already fired (e.g. actions on a
+        # page that wasn't active yet), request a fresh list explicitly instead.
+        if not self._sounds:
+            self._trigger_refresh()
 
     def create_event_assigners(self):
         self.event_manager.add_event_assigner(
@@ -130,36 +120,6 @@ class Soundboard(DiscordCore):
         self._sounds_list.set_selection_mode(Gtk.SelectionMode.NONE)
         self._sounds_list.add_css_class("boxed-list")
         self._sounds_list.set_margin_top(8)
-
-        # restore cached data
-        cached_sounds      = getattr(self.backend, "_soundboard_sounds", {})
-        cached_names       = getattr(self.backend, "_guild_names", {})
-        cached_icons       = getattr(self.backend, "_guild_icons", {})
-        cached_emoji_bytes = getattr(self.backend, "_soundboard_emoji_bytes", {})
-
-        for sid, sound in cached_sounds.items():
-            self._sounds[str(sid)] = {
-                "sound_id": str(sound.get("sound_id", sid)),
-                "guild_id": str(sound.get("guild_id", "0")),
-                "name":     str(sound.get("name", "")),
-                "emoji":    str(sound.get("emoji", "")),
-                "emoji_id": str(sound.get("emoji_id", "")),
-            }
-
-        for gid, gname in cached_names.items():
-            gid = str(gid)
-            icon_bytes = bytes(cached_icons[gid]) if gid in cached_icons else None
-            self._guilds[gid] = {
-                "name": str(gname),
-                "icon_bytes": icon_bytes,
-                "texture": None
-            }
-
-        # load cached emoji bytes
-        for eid, raw in cached_emoji_bytes.items():
-            eid = str(eid)
-            if eid not in self._emoji_bytes and raw:
-                self._emoji_bytes[eid] = bytes(raw)
 
         if self._sounds:
             self._rebuild_sounds_list()
@@ -231,6 +191,7 @@ class Soundboard(DiscordCore):
                 if raw:
                     self._emoji_bytes[emoji_id] = bytes(raw)
 
+        self._refresh_key_display()
         self._schedule_rebuild()
 
     def _on_guild_name_received(self, *args, **kwargs):
@@ -391,6 +352,29 @@ class Soundboard(DiscordCore):
 
         self._update_key_image(emoji, emoji_id)
         self._schedule_rebuild()
+
+    def _refresh_key_display(self):
+        """Re-apply the configured sound's label/image now that fresh data has arrived."""
+        settings = self.get_settings()
+        sound_id = settings.get(SETTING_SOUND_ID, "")
+        if not sound_id:
+            return
+
+        sound = self._sounds.get(sound_id)
+        if sound:
+            name     = sound.get("name", "")
+            emoji    = sound.get("emoji", "")
+            emoji_id = sound.get("emoji_id", "")
+        else:
+            name     = settings.get(SETTING_SOUND_NAME, "")
+            emoji    = settings.get("sound_emoji", "")
+            emoji_id = settings.get("sound_emoji_id", "")
+
+        GLib.idle_add(
+            self.set_bottom_label,
+            name or self.plugin_base.lm.get("actions.soundboard.no_sound_set"),
+        )
+        self._update_key_image(emoji, emoji_id)
 
     def _update_key_image(self, emoji: str, emoji_id: str = ""):
         """Render the emoji and push it to the key."""

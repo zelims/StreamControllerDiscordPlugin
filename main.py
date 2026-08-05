@@ -74,7 +74,7 @@ class PluginTemplate(PluginBase):
 
         self.register(
             plugin_name="Discord",
-            github_repo="https://github.com/imdevinc/StreamControllerDiscordPlugin",
+            github_repo="https://github.com/zelims/StreamControllerDiscordPlugin",
             plugin_version=app_manifest.get("plugin_version"),
             app_version=app_manifest.get("app_version"),
         )
@@ -132,7 +132,7 @@ class PluginTemplate(PluginBase):
         change_text = ActionHolder(
             plugin_base=self,
             action_base=ChangeTextChannel,
-            action_id="com_imdevinc_StreamControllerDiscordPlugin::ChangeTextChannel",
+            action_id="me_zelims_StreamControllerDiscordPlugin::ChangeTextChannel",
             action_name="Change Text Channel",
             action_support={
                 Input.Key: ActionInputSupport.SUPPORTED,
@@ -145,7 +145,7 @@ class PluginTemplate(PluginBase):
         change_voice = ActionHolder(
             plugin_base=self,
             action_base=ChangeVoiceChannel,
-            action_id="com_imdevinc_StreamControllerDiscordPlugin::ChangeVoiceChannel",
+            action_id="me_zelims_StreamControllerDiscordPlugin::ChangeVoiceChannel",
             action_name="Change Voice Channel",
             action_support={
                 Input.Key: ActionInputSupport.SUPPORTED,
@@ -158,7 +158,7 @@ class PluginTemplate(PluginBase):
         deafen = ActionHolder(
             plugin_base=self,
             action_base=Deafen,
-            action_id="com_imdevinc_StreamControllerDiscordPlugin::Deafen",
+            action_id="me_zelims_StreamControllerDiscordPlugin::Deafen",
             action_name="Toggle Deafen",
             action_support={
                 Input.Key: ActionInputSupport.SUPPORTED,
@@ -171,7 +171,7 @@ class PluginTemplate(PluginBase):
         mute = ActionHolder(
             plugin_base=self,
             action_base=Mute,
-            action_id="com_imdevinc_StreamControllerDiscordPlugin::Mute",
+            action_id="me_zelims_StreamControllerDiscordPlugin::Mute",
             action_name="Toggle Mute",
             action_support={
                 Input.Key: ActionInputSupport.SUPPORTED,
@@ -184,7 +184,7 @@ class PluginTemplate(PluginBase):
         toggle_ptt = ActionHolder(
             plugin_base=self,
             action_base=TogglePTT,
-            action_id="com_imdevinc_StreamControllerDiscordPlugin::Push_To_Talk",
+            action_id="me_zelims_StreamControllerDiscordPlugin::Push_To_Talk",
             action_name="Toggle PTT",
             action_support={
                 Input.Key: ActionInputSupport.SUPPORTED,
@@ -197,7 +197,7 @@ class PluginTemplate(PluginBase):
         user_volume = ActionHolder(
             plugin_base=self,
             action_base=UserVolume,
-            action_id="com_imdevinc_StreamControllerDiscordPlugin::UserVolume",
+            action_id="me_zelims_StreamControllerDiscordPlugin::UserVolume",
             action_name="User Volume",
             action_support={
                 Input.Key: ActionInputSupport.SUPPORTED,
@@ -210,7 +210,7 @@ class PluginTemplate(PluginBase):
         play_soundboard = ActionHolder(
             plugin_base=self,
             action_base=Soundboard,
-            action_id="com_imdevinc_StreamControllerDiscordPlugin::Soundboard",
+            action_id="me_zelims_StreamControllerDiscordPlugin::Soundboard",
             action_name="Soundboard",
             action_support={
                 Input.Key: ActionInputSupport.SUPPORTED,
