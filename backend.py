@@ -1,48 +1,60 @@
 import json
+from gi.repository import Gdk
 
-import requests
 from streamcontroller_plugin_tools import BackendBase
-
 from loguru import logger as log
 
+from utils.gui import bytes_to_texture
+import utils.utils as utils
 from discordrpc import AsyncDiscord, commands
 
 
 class Backend(BackendBase):
+
+    discord_client: AsyncDiscord = None
+    client_id: str = None
+    client_secret: str = None
+    extra_scopes: list[str] = []
+    access_token: str = ""
+    refresh_token: str = ""
+
+    _is_authed: bool = False
+    _current_voice_channel: str = None
+    _is_reconnecting: bool = False
+    _voice_channel_users: dict = {}  # {user_id: {username, nick, volume, muted}}
+    _current_user_id: str = None  # Current user's ID (for filtering)
+
+    _soundboard_sounds: dict[str, dict] = {}
+    # {emoji_id: raw png bytes}
+    _emoji_bytes: dict[str, bytes] = {}
+    # {emoji_id: Gdk.Texture | None}
+    _emoji_textures: dict[str, "Gdk.Texture | None"] = {}
+    _soundboard_refresh: bool = False
+
+    _guild_names: dict[str, str] = {}  # {guild_id: guild_name}
+    _guild_icons: dict[str, bytes] = {}  # {guild_id: raw png/jpg bytes}
+    _guild_refresh: bool = False
+
     def __init__(self):
         super().__init__()
-        self.client_id: str = None
-        self.client_secret: str = None
-        self.extra_scopes: list[str] = []
-        self.access_token: str = None
-        self.refresh_token: str = None
-        self.discord_client: AsyncDiscord = None
-        self._is_authed: bool = False
-        self._current_voice_channel: str = None
-        self._is_reconnecting: bool = False
-        self._voice_channel_users: dict = {}  # {user_id: {username, nick, volume, muted}}
-        self._current_user_id: str = None  # Current user's ID (for filtering)
-        self._soundboard_sounds: dict[str, dict] = {}
-        self._guild_names: dict[str, str] = {}   # {guild_id: guild_name}
-        self._guild_icons: dict[str, bytes] = {}  # {guild_id: raw png/jpg bytes}
-        self._soundboard_emoji_bytes: dict[str, bytes] = {}  # {emoji_id: raw png bytes}
+        log.info("Started DiscordPlugin Backend")
 
-    def discord_callback(self, code, event):
+    def discord_callback(self, code, event) -> None:
         if code == 0:
             return
+
         try:
             event = json.loads(event)
         except Exception as ex:
             log.error(f"failed to parse discord event: {ex}")
             return
-        log.debug(f"event data: {event}")
-        resp_code = (
-            event.get("data").get("code", 0) if isinstance(event.get("data"), dict) else 0
-        )
+
+        resp_code = (event.get("data").get("code", 0) if isinstance(event.get("data"), dict) else 0)
         if resp_code in [4006, 4009]:
             if not self.refresh_token:
                 self.setup_client()
                 return
+
             try:
                 token_resp = self.discord_client.refresh(self.refresh_token)
             except Exception as ex:
@@ -50,11 +62,13 @@ class Backend(BackendBase):
                 self._update_tokens("", "")
                 self.setup_client()
                 return
+
             access_token = token_resp.get("access_token")
             refresh_token = token_resp.get("refresh_token")
             self._update_tokens(access_token, refresh_token)
             self.discord_client.authenticate(self.access_token)
             return
+
         match event.get("cmd"):
             case commands.AUTHORIZE:
                 auth_code = event.get("data").get("code")
@@ -64,6 +78,7 @@ class Backend(BackendBase):
                 self.discord_client.authenticate(self.access_token)
                 self.frontend.save_access_token(self.access_token)
                 self.frontend.save_refresh_token(self.refresh_token)
+
             case commands.AUTHENTICATE:
                 self.frontend.on_auth_callback(True)
                 self._is_authed = True
@@ -73,36 +88,36 @@ class Backend(BackendBase):
                 self._register_callbacks()
                 self._current_user_id = user.get("id")
                 self._get_current_voice_channel()
-                self._soundboard_sounds.clear()
-                self.get_soundboard_sounds()
+                self.get_soundboard_sounds(refresh=True)
+
             case commands.DISPATCH:
                 evt = event.get("evt")
                 self.frontend.trigger_event(evt, event.get("data"))
+
             case commands.GET_SELECTED_VOICE_CHANNEL:
-                self._current_voice_channel = (
-                    event.get("data").get("channel_id") if event.get("data") else None
-                )
+                self._current_voice_channel = (event.get("data").get("channel_id") if event.get("data") else None)
                 self.frontend.trigger_event(commands.VOICE_CHANNEL_SELECT, event.get("data"))
+
             case commands.GET_CHANNEL:
                 self.frontend.trigger_event(commands.GET_CHANNEL, event.get("data"))
+
             case commands.GET_SOUNDBOARD_SOUNDS:
                 data = event.get("data")
-                if isinstance(data, list):
-                    sounds_raw = data
-                else:
-                    sounds_raw = data.get("sounds", []) if isinstance(data, dict) else []
+                sounds = data.get("sounds", []) if isinstance(data, dict) else data
 
-                for s in sounds_raw:
+                for s in sounds:
                     emoji_id = s.get("emoji_id")
                     self.add_soundboard_sound({
                         "sound_id": str(s.get("sound_id", "0")),
                         "guild_id": str(s.get("guild_id", "0")),
-                        "name":     s.get("name", "Unknown"),
-                        "emoji":    s.get("emoji_name") or "",
+                        "name": s.get("name", "Unknown"),
+                        "emoji": s.get("emoji_name") or "",
                         "emoji_id": str(emoji_id) if emoji_id else "",
                     })
                 self.frontend.trigger_event(commands.GET_SOUNDBOARD_SOUNDS, self._soundboard_sounds)
+
             case commands.GET_GUILD:
+                # if not self._guild_names or self._guild_refresh:
                 data = event.get("data", {}) or {}
                 guild_id = str(data.get("id", ""))
                 guild_name = data.get("name", guild_id)
@@ -116,19 +131,19 @@ class Backend(BackendBase):
                         if icon_bytes:
                             self._guild_icons[guild_id] = icon_bytes
                     guild = {
-                        "guild_id":   guild_id,
+                        "guild_id": guild_id,
                         "guild_name": guild_name,
                         "icon_bytes": self._guild_icons.get(guild_id),
                     }
                     self.frontend.trigger_event(commands.GET_GUILD, guild)
 
-    def _update_tokens(self, access_token: str = "", refresh_token: str = ""):
+    def _update_tokens(self, access_token: str = "", refresh_token: str = "") -> None:
         self.access_token = access_token
         self.refresh_token = refresh_token
         self.frontend.save_access_token(access_token)
         self.frontend.save_refresh_token(refresh_token)
 
-    def setup_client(self):
+    def setup_client(self) -> None:
         if self._is_reconnecting:
             log.debug("Already reconnecting, skipping duplicate attempt")
             return
@@ -156,11 +171,9 @@ class Backend(BackendBase):
         extra_scopes: list[str],
         access_token: str = "",
         refresh_token: str = "",
-    ):
+    ) -> None:
         if None in (client_id, client_secret) or "" in (client_id, client_secret):
-            self.frontend.on_auth_callback(
-                False, "actions.base.credentials.missing_client_info"
-            )
+            self.frontend.on_auth_callback(False, "actions.base.credentials.missing_client_info")
             return
         self.client_id = client_id
         self.client_secret = client_secret
@@ -228,9 +241,7 @@ class Backend(BackendBase):
 
     def _get_current_voice_channel(self):
         if not self._ensure_connected():
-            log.warning(
-                "Discord client not connected, cannot get current voice channel"
-            )
+            log.warning("Discord client not connected, cannot get current voice channel")
             return
         self.discord_client.get_selected_voice_channel()
 
@@ -260,15 +271,14 @@ class Backend(BackendBase):
             self._voice_channel_users[user_id]["muted"] = muted
         return True
 
-    def update_voice_channel_user(self, user_id: str, username: str, nick: str = None,
-                                   volume: int = 100, muted: bool = False):
+    def update_voice_channel_user(self,
+                                  user_id: str,
+                                  username: str,
+                                  nick: str = None,
+                                  volume: int = 100,
+                                  muted: bool = False):
         """Track a user in the current voice channel."""
-        self._voice_channel_users[user_id] = {
-            "username": username,
-            "nick": nick,
-            "volume": volume,
-            "muted": muted
-        }
+        self._voice_channel_users[user_id] = {"username": username, "nick": nick, "volume": volume, "muted": muted}
 
     def remove_voice_channel_user(self, user_id: str):
         """Remove a user from tracking when they leave."""
@@ -311,6 +321,10 @@ class Backend(BackendBase):
         self.discord_client.unsubscribe(commands.VOICE_STATE_UPDATE, args)
         return True
 
+    def refresh_soundboard(self):
+        self.clear_soundboard_sounds()
+        self.get_soundboard_sounds()
+
     def clear_soundboard_sounds(self):
         self._soundboard_sounds.clear()
 
@@ -327,18 +341,22 @@ class Backend(BackendBase):
         self._soundboard_sounds[sound_id] = {
             "sound_id": sound_id,
             "guild_id": sound["guild_id"],
-            "name":     sound["name"],
-            "emoji":    sound["emoji"],
+            "name": sound["name"],
+            "emoji": sound["emoji"],
             "emoji_id": sound.get("emoji_id", ""),
         }
 
-    def get_soundboard_sounds(self) -> bool:
-        """Request the list of soundboard sounds over IPC."""
+    def get_soundboard_sounds(self, refresh: bool = False) -> dict[str, dict]:
+        """Return sounds if cached, if not request over IPC."""
         if not self._ensure_connected():
             log.warning("Discord client not connected, cannot get soundboard sounds")
             return False
-        self.discord_client.get_soundboard_sounds()
-        return True
+
+        if refresh:
+            self.clear_soundboard_sounds()
+            self.discord_client.get_soundboard_sounds()
+
+        return self._soundboard_sounds
 
     def play_soundboard_sound(self, sound_id: str = "1", guild_id: str = "0") -> bool:
         """Play a soundboard sound in the user's current voice channel."""
@@ -348,34 +366,51 @@ class Backend(BackendBase):
         self.discord_client.play_soundboard_sound(sound_id, guild_id)
         return True
 
-    def fetch_icon_bytes(self, url: str) -> bytes | None:
-        """Download an image URL to raw bytes."""
-        try:
-            resp = requests.get(url, timeout=5)
-            resp.raise_for_status()
-            return resp.content
-        except Exception as ex:
-            log.warning(f"Failed to fetch icon {url}: {ex}")
+    def get_emoji_texture(self, emoji_id: str) -> "Gdk.Texture | None":
+        """Return a cached Gdk.Texture for a custom emoji, decoding from local bytes if needed."""
+        if emoji_id in self._emoji_textures and self._emoji_textures[emoji_id] is not None:
+            return self._emoji_textures[emoji_id]
+
+        raw = self.get_emoji_bytes(emoji_id)
+        if not raw:
             return None
 
-    def get_soundboard_emoji_bytes(self, emoji_id: str) -> bytes | None:
+        texture = bytes_to_texture(raw)
+        self._emoji_textures[emoji_id] = texture
+        return texture
+
+    def get_emoji_bytes(self, emoji_id: str) -> bytes | None:
         """Return cached bytes for a custom emoji, fetching from CDN if needed."""
         if not emoji_id:
             return None
-        if emoji_id not in self._soundboard_emoji_bytes:
+        if emoji_id not in self._emoji_bytes:
             url = f"https://cdn.discordapp.com/emojis/{emoji_id}.png?size=64"
-            data = self.fetch_icon_bytes(url)
+            data = utils.fetch_icon_bytes(url)
             if data:
-                self._soundboard_emoji_bytes[emoji_id] = data
-        return self._soundboard_emoji_bytes.get(emoji_id)
+                self._emoji_bytes[emoji_id] = data
+        return self._emoji_bytes.get(emoji_id)
 
-    def get_guild(self, guild_id: str) -> bool:
-        """Request guild info (including name) for a given guild_id."""
+    def get_guild(self, guild_id: str, refresh: bool = False) -> dict[str, str]:
+        """Request guild info for guild_id."""
+        log.debug(f"get_guild(guild_id={guild_id})")
+        if guild_id in self._guild_names and not refresh:
+            return self._guild_names[guild_id]
+
         if not self._ensure_connected():
             log.warning("Discord client not connected, cannot get guild")
-            return False
+            return {}
+
         self.discord_client.get_guild(guild_id)
-        return True
+
+        if guild_id not in self._guild_names:
+            log.warning(f"Could not find guild id '{guild_id}")
+            return {}
+
+        return self._guild_names[guild_id]
+
+    def get_cached_guilds(self) -> dict[str, str]:
+        """Return all cached guilds"""
+        return self._guild_names
 
     def close(self):
         if self.discord_client:

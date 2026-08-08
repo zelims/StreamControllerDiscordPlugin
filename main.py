@@ -24,16 +24,12 @@ from .actions.UserVolume import UserVolume
 from .actions.Soundboard import Soundboard
 
 # Import event IDs
-from .discordrpc.commands import (
-    VOICE_CHANNEL_SELECT,
-    VOICE_SETTINGS_UPDATE,
-    GET_CHANNEL,
-    GET_SOUNDBOARD_SOUNDS,
-    GET_GUILD
-)
+from .discordrpc.commands import (VOICE_CHANNEL_SELECT, VOICE_SETTINGS_UPDATE, GET_CHANNEL, GET_SOUNDBOARD_SOUNDS,
+                                  GET_GUILD)
 
 
 class PluginTemplate(PluginBase):
+
     def get_selector_icon(self) -> Gtk.Widget:
         _, rendered = self.asset_manager.icons.get_asset_values("main")
         return Gtk.Image.new_from_pixbuf(image2pixbuf(rendered))
@@ -46,9 +42,7 @@ class PluginTemplate(PluginBase):
         self.lm.set_to_os_default()
         self._settings_manager = PluginSettings(self)
         self.has_plugin_settings = True
-        self._thread_pool = ThreadPoolExecutor(
-            max_workers=4, thread_name_prefix="discord-"
-        )
+        self._thread_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="discord-")
         self._add_icons()
         self._register_actions()
         self._create_event_holders()
@@ -60,9 +54,7 @@ class PluginTemplate(PluginBase):
         )
 
         try:
-            with open(
-                os.path.join(self.PATH, "manifest.json"), "r", encoding="UTF-8"
-            ) as f:
+            with open(os.path.join(self.PATH, "manifest.json"), "r", encoding="UTF-8") as f:
                 data = json.load(f)
         except Exception as ex:
             log.error(ex)
@@ -108,14 +100,8 @@ class PluginTemplate(PluginBase):
             event_id_suffix=GET_GUILD,
         )
 
-        self.add_event_holders([
-            voice_channel_select,
-            voice_settings_update,
-            get_channel,
-            get_soundboard_sounds,
-            get_guild
-        ])
-
+        self.add_event_holders(
+            [voice_channel_select, voice_settings_update, get_channel, get_soundboard_sounds, get_guild])
 
     def _add_icons(self):
         self.add_icon("main", self.get_asset_path("Discord-Symbol-Blurple.png"))
@@ -220,7 +206,6 @@ class PluginTemplate(PluginBase):
         )
         self.add_action_holder(play_soundboard)
 
-
     def setup_backend(self):
         if self.backend and self.backend.is_authed():
             return
@@ -230,14 +215,16 @@ class PluginTemplate(PluginBase):
         extra_scopes = settings.get("extra_scopes", [])
         access_token = settings.get("access_token", "")
         refresh_token = settings.get("refresh_token", "")
-        self._thread_pool.submit(
-            self.backend.update_client_credentials,
-            client_id,
-            client_secret,
-            extra_scopes,
-            access_token,
-            refresh_token,
-        )
+
+        # self._thread_pool.submit(
+        #     self.backend.update_client_credentials,
+        #     client_id,
+        #     client_secret,
+        #     extra_scopes,
+        #     access_token,
+        #     refresh_token,
+        # )
+        self.backend.update_client_credentials(client_id, client_secret, extra_scopes, access_token, refresh_token)
 
     def save_access_token(self, access_token: str):
         settings = self.get_settings()

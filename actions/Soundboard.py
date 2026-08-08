@@ -1,6 +1,6 @@
 import io
-import cairo
-from gi.repository import Adw, Gtk, GLib, Gdk, GdkPixbuf, Gio, Pango, PangoCairo
+import html
+from gi.repository import Adw, Gtk, GLib
 from PIL import Image
 
 from loguru import logger as log
@@ -11,26 +11,19 @@ from src.backend.PluginManager.InputBases import Input
 
 from ..discordrpc.commands import GET_SOUNDBOARD_SOUNDS, GET_GUILD
 
-SETTING_SOUND_ID   = "sound_id"
-SETTING_GUILD_ID   = "guild_id"
+from ..utils.emoji import render_emoji_to_pil
+from ..utils.gui import AVATAR_SIZE
+
+SETTING_SOUND_ID = "sound_id"
+SETTING_GUILD_ID = "guild_id"
 SETTING_SOUND_NAME = "sound_name"
 
-AVATAR_SIZE = 32
-EMOJI_SIZE = 72
 
 class Soundboard(DiscordCore):
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.has_configuration = True
-
-        # {sound_id: {sound_id, guild_id, name, emoji, emoji_id}}
-        self._sounds: dict[str, dict] = {}
-        # {guild_id: {"name": str, "icon_bytes": bytes | None, "texture": Gdk.Texture | None}}
-        self._guilds: dict[str, dict] = {}
-        # {emoji_id: bytes}
-        self._emoji_bytes: dict[str, bytes] = {}
-        # {emoji_id: Gdk.Texture | None}
-        self._emoji_textures: dict[str, "Gdk.Texture | None"] = {}
 
         # define UI
         self._sounds_list: Gtk.ListBox | None = None
@@ -38,36 +31,36 @@ class Soundboard(DiscordCore):
         self._spinner: Gtk.Spinner | None = None
         self._rebuild_source_id: int = 0
 
+        self._sounds = {}
+        self._guilds = {}
+
         # register callbacks
-        #self.plugin_base.add_callback(CALLBACK_SOUNDS, self._on_sounds_received)
-        #self.plugin_base.add_callback(CALLBACK_GUILD, self._on_guild_name_received)
         self.plugin_base.connect_to_event(
-                event_id=f"{self.plugin_base.get_plugin_id()}::{GET_SOUNDBOARD_SOUNDS}",
-                callback=self._on_sounds_received,
-                )
+            event_id=f"{self.plugin_base.get_plugin_id()}::{GET_SOUNDBOARD_SOUNDS}",
+            callback=self._on_sounds_received,
+        )
         self.plugin_base.connect_to_event(
-                event_id=f"{self.plugin_base.get_plugin_id()}::{GET_GUILD}",
-                callback=self._on_guild_name_received,
-                )
+            event_id=f"{self.plugin_base.get_plugin_id()}::{GET_GUILD}",
+            callback=self._on_guild_name_received,
+        )
 
     def on_ready(self):
         super().on_ready()
-
-        emoji_id = self.get_settings().get("sound_emoji_id", "")
-        if emoji_id and emoji_id not in self._emoji_bytes and self.backend:
-            raw = self.backend.get_soundboard_emoji_bytes(emoji_id)
-            if raw:
-                self._emoji_bytes[emoji_id] = bytes(raw)
-
+        if self.backend and self.backend.is_authed():
+            self._sounds = self.backend.get_soundboard_sounds()
+            self._guilds = self.backend.get_cached_guilds()
         self._refresh_key_display()
 
-        # self.backend is an RPC proxy into a separate process, and its server
-        # config blocks remote access to private (underscore-prefixed) attributes,
-        # so we can't peek at its caches directly. If this instance was created
-        # after the initial sounds broadcast already fired (e.g. actions on a
-        # page that wasn't active yet), request a fresh list explicitly instead.
-        if not self._sounds:
-            self._trigger_refresh()
+    def _on_sounds_received(self, *args, **kwargs):
+        """Called when the full soundboard list arrives."""
+        self._sounds = args[1]
+        self._refresh_key_display()
+        self._schedule_rebuild()
+
+    def _on_guild_name_received(self, *args, **kwargs):
+        """Called for each GET_GUILD response."""
+        self._guilds = args[1]
+        self._schedule_rebuild()
 
     def create_event_assigners(self):
         self.event_manager.add_event_assigner(
@@ -76,8 +69,7 @@ class Soundboard(DiscordCore):
                 ui_label="play-sound",
                 default_event=Input.Key.Events.DOWN,
                 callback=self._on_press,
-            )
-        )
+            ))
 
     def _on_press(self, _):
         if not self.backend:
@@ -100,9 +92,7 @@ class Soundboard(DiscordCore):
         self.backend.play_soundboard_sound(sound_id, guild_id)
 
     def get_config_rows(self) -> list:
-        self._refresh_btn = Gtk.Button(
-            label=self.plugin_base.lm.get("actions.soundboard.refresh")
-        )
+        self._refresh_btn = Gtk.Button(label=self.plugin_base.lm.get("actions.soundboard.refresh"))
         self._refresh_btn.set_valign(Gtk.Align.CENTER)
         self._refresh_btn.connect("clicked", self._on_refresh_clicked)
 
@@ -110,9 +100,7 @@ class Soundboard(DiscordCore):
         self._spinner.set_valign(Gtk.Align.CENTER)
         self._spinner.set_visible(False)
 
-        refresh_row = Adw.ActionRow(
-            title=self.plugin_base.lm.get("actions.soundboard.refresh_description")
-        )
+        refresh_row = Adw.ActionRow(title=self.plugin_base.lm.get("actions.soundboard.refresh_description"))
         refresh_row.add_suffix(self._spinner)
         refresh_row.add_suffix(self._refresh_btn)
 
@@ -125,16 +113,11 @@ class Soundboard(DiscordCore):
             self._rebuild_sounds_list()
         else:
             self._set_loading(True)
-            self._trigger_refresh()
 
         return [self._sounds_list, refresh_row]
 
     def _on_refresh_clicked(self, _btn):
         self._set_loading(True)
-        self._trigger_refresh()
-
-    def _trigger_refresh(self):
-        """Request a fresh soundboard list from Discord."""
         if not self.backend:
             log.warning("Cannot refresh sounds: no backend")
             GLib.idle_add(self._set_loading, False)
@@ -143,9 +126,7 @@ class Soundboard(DiscordCore):
             log.warning("Cannot refresh sounds: not authenticated")
             GLib.idle_add(self._set_loading, False)
             return
-
-        self.backend.clear_soundboard_sounds()
-        self.backend.get_soundboard_sounds()
+        self.backend.refresh_soundboard()
 
     def _set_loading(self, loading: bool):
         """Toggle spinner/button state."""
@@ -157,94 +138,6 @@ class Soundboard(DiscordCore):
                 self._spinner.start()
             else:
                 self._spinner.stop()
-
-    def _on_sounds_received(self, *args, **kwargs):
-        """Called when the full soundboard list arrives."""
-        sounds = args[1]
-        for sid, s in sounds.items():
-            sound_id = str(sid)
-            self._sounds[sound_id] = {
-                "sound_id": str(s.get("sound_id", sound_id)),
-                "guild_id": str(s.get("guild_id", "0")),
-                "name":     str(s.get("name", "")),
-                "emoji":    str(s.get("emoji", "")),
-                "emoji_id": str(s.get("emoji_id", "")),
-            }
-
-        # Request guild info for any guild we haven't resolved yet
-        guild_ids = {s["guild_id"] for s in self._sounds.values()}
-        for guild_id in guild_ids:
-            if guild_id == "0":
-                self._guilds.setdefault("0", {
-                        "name": self.plugin_base.lm.get("actions.soundboard.default_guild"),
-                        "icon_bytes": None,
-                        "texture": None
-                    })
-            elif guild_id not in self._guilds:
-                self.backend.get_guild(guild_id)
-
-        # fetch custom emoji bytes
-        for sound in self._sounds.values():
-            emoji_id = sound.get("emoji_id", "")
-            if emoji_id and emoji_id not in self._emoji_bytes:
-                raw = self.backend.get_soundboard_emoji_bytes(emoji_id)
-                if raw:
-                    self._emoji_bytes[emoji_id] = bytes(raw)
-
-        self._refresh_key_display()
-        self._schedule_rebuild()
-
-    def _on_guild_name_received(self, *args, **kwargs):
-        """Called for each GET_GUILD response."""
-        data = args[1]
-        guild_id   = str(data.get("guild_id", ""))
-        guild_name = str(data.get("guild_name", guild_id))
-
-        if not guild_id:
-            return
-
-        # get icon bytes
-        raw = data.get("icon_bytes", None)
-        icon_bytes = bytes(raw) if raw is not None else None
-        has_icon = 'yes' if icon_bytes else 'no'
-
-        log.debug(f"_on_guild_name_received(): {guild_id!r} -> {guild_name!r} icon={has_icon}")
-
-        # Preserve existing texture
-        existing = self._guilds.get(guild_id, {})
-        texture  = existing.get("texture") if existing.get("icon_bytes") == icon_bytes else None
-
-        self._guilds[guild_id] = {
-            "name":       guild_name,
-            "icon_bytes": icon_bytes,
-            "texture":    texture,
-        }
-        self._schedule_rebuild()
-
-    def _bytes_to_texture(self, data: bytes) -> "Gdk.Texture | None":
-        """Convert raw image bytes to a Gdk.Texture."""
-        try:
-            stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(data))
-            pixbuf = GdkPixbuf.Pixbuf.new_from_stream_at_scale(
-                stream, AVATAR_SIZE, AVATAR_SIZE, True, None
-            )
-            return Gdk.Texture.new_for_pixbuf(pixbuf)
-        except Exception as ex:
-            log.warning(f"Failed to decode guild icon: {ex}")
-            return None
-
-    def _get_emoji_texture(self, emoji_id: str) -> "Gdk.Texture | None":
-        """Return a cached Gdk.Texture for a custom emoji, decoding from local bytes if needed."""
-        if emoji_id in self._emoji_textures and self._emoji_textures[emoji_id] is not None:
-            return self._emoji_textures[emoji_id]
-
-        raw = self._emoji_bytes.get(emoji_id)
-        if not raw:
-            return None
-
-        texture = self._bytes_to_texture(raw)
-        self._emoji_textures[emoji_id] = texture
-        return texture
 
     def _schedule_rebuild(self):
         """Coalesce rapid successive rebuilds into one GTK-thread update."""
@@ -263,9 +156,7 @@ class Soundboard(DiscordCore):
             self._sounds_list.remove(child)
 
         if not self._sounds:
-            placeholder = Adw.ActionRow(
-                title=self.plugin_base.lm.get("actions.soundboard.no_sounds_found")
-            )
+            placeholder = Adw.ActionRow(title=self.plugin_base.lm.get("actions.soundboard.no_sounds_found"))
             placeholder.set_sensitive(False)
             self._sounds_list.append(placeholder)
             GLib.idle_add(self._set_loading, False)
@@ -278,10 +169,8 @@ class Soundboard(DiscordCore):
         for sound_id, sound in self._sounds.items():
             groups.setdefault(sound["guild_id"], []).append(sound_id)
 
-        sorted_groups = sorted(
-            groups.items(),
-            key=lambda item: self._guilds.get(item[0], {}).get("name", item[0]).casefold()
-        )
+        sorted_groups = sorted(groups.items(),
+                               key=lambda item: self._guilds.get(item[0], {}).get("name", item[0]).casefold())
 
         for guild_id, sound_ids in sorted_groups:
             guild_info = self._guilds.get(guild_id, {})
@@ -305,19 +194,19 @@ class Soundboard(DiscordCore):
                 expander.set_expanded(True)
 
             for sound_id in sound_ids:
-                sound    = self._sounds[sound_id]
-                emoji    = sound.get("emoji", "")
+                sound = self._sounds[sound_id]
+                emoji = sound.get("emoji", "")
                 emoji_id = sound.get("emoji_id", "")
 
                 # use image prefix for custom; embed in title for unicode
                 if emoji_id:
-                    label   = sound["name"]
+                    label = sound["name"]
                     texture = self._get_emoji_texture(emoji_id)
                 else:
-                    label   = f"{emoji} {sound['name']}".strip()
+                    label = f"{emoji} {sound['name']}".strip()
                     texture = None
 
-                row = Adw.ActionRow(title=label)
+                row = Adw.ActionRow(title=html.escape(label))
                 row.set_activatable(True)
 
                 if texture:
@@ -339,14 +228,14 @@ class Soundboard(DiscordCore):
         return GLib.SOURCE_REMOVE
 
     def _on_sound_row_activated(self, _row, sound_id: str, sound: dict):
-        emoji    = sound.get("emoji", "")
+        emoji = sound.get("emoji", "")
         emoji_id = sound.get("emoji_id", "")
         settings = self.get_settings()
-        settings[SETTING_SOUND_ID]   = sound_id
-        settings[SETTING_GUILD_ID]   = sound["guild_id"]
+        settings[SETTING_SOUND_ID] = sound_id
+        settings[SETTING_GUILD_ID] = sound["guild_id"]
         settings[SETTING_SOUND_NAME] = sound["name"]
-        settings["sound_emoji"]      = emoji
-        settings["sound_emoji_id"]   = emoji_id
+        settings["sound_emoji"] = emoji
+        settings["sound_emoji_id"] = emoji_id
         self.set_settings(settings)
         self.set_bottom_label(sound["name"])
 
@@ -358,16 +247,17 @@ class Soundboard(DiscordCore):
         settings = self.get_settings()
         sound_id = settings.get(SETTING_SOUND_ID, "")
         if not sound_id:
+            log.warning("Sound ID not set")
             return
 
         sound = self._sounds.get(sound_id)
         if sound:
-            name     = sound.get("name", "")
-            emoji    = sound.get("emoji", "")
+            name = sound.get("name", "")
+            emoji = sound.get("emoji", "")
             emoji_id = sound.get("emoji_id", "")
         else:
-            name     = settings.get(SETTING_SOUND_NAME, "")
-            emoji    = settings.get("sound_emoji", "")
+            name = settings.get(SETTING_SOUND_NAME, "")
+            emoji = settings.get("sound_emoji", "")
             emoji_id = settings.get("sound_emoji_id", "")
 
         GLib.idle_add(
@@ -381,7 +271,7 @@ class Soundboard(DiscordCore):
         img = None
 
         if emoji_id:
-            raw = self._emoji_bytes.get(emoji_id)
+            raw = self.backend.get_emoji_bytes(emoji_id)
             if raw:
                 try:
                     img = Image.open(io.BytesIO(raw)).convert("RGBA")
@@ -395,34 +285,3 @@ class Soundboard(DiscordCore):
             GLib.idle_add(self.set_media, img, None, 0.85)
         else:
             GLib.idle_add(self.set_media, None)
-
-def render_emoji_to_pil(emoji: str, size: int = EMOJI_SIZE) -> "Image.Image | None":
-    """Render an emoji string to a PIL RGBA Image using PangoCairo."""
-    if not emoji:
-        return None
-    try:
-        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
-        ctx = cairo.Context(surface)
-
-        layout = PangoCairo.create_layout(ctx)
-        layout.set_text(emoji, -1)
-
-        desc = Pango.FontDescription()
-        desc.set_family("emoji")
-        desc.set_size(int(size * 0.50) * Pango.SCALE)
-        layout.set_font_description(desc)
-
-        # Center the glyph
-        pw, ph = layout.get_pixel_size()
-        ctx.translate((size - pw) / 2, (size - ph) / 2)
-
-        PangoCairo.show_layout(ctx, layout)
-        surface.flush()
-
-        # cairo stores pixels as BGRA (little-endian ARGB32) - swap to RGBA for PIL
-        buf = surface.get_data()
-        img = Image.frombuffer("RGBA", (size, size), buf, "raw", "BGRA", 0, 1)
-        return img.copy()
-    except Exception as ex:
-        log.warning(f"Failed to render emoji {emoji!r}: {ex}")
-        return None
